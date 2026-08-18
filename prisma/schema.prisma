@@ -1,0 +1,512 @@
+// PsicoAgenda — esquema de base de datos
+// Los campos marcados con "cifrado" se guardan cifrados a nivel de aplicación
+// (AES-256-GCM). Los campos *Idx son índices ciegos (HMAC-SHA256) que permiten
+// buscar por valor exacto sin descifrar.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  owner
+  psychologist
+  assistant
+  supervisor
+  readonly
+}
+
+enum PatientStatus {
+  activo
+  inactivo
+  alta
+}
+
+enum AppointmentType {
+  consulta_individual
+  terapia_pareja
+  terapia_familiar
+  evaluacion
+  taller
+  curso
+  videollamada
+  otro
+}
+
+enum AppointmentStatus {
+  pendiente
+  confirmada
+  realizada
+  cancelada
+  no_asistio
+}
+
+enum Modality {
+  presencial
+  videollamada
+}
+
+enum ClinicalFlagType {
+  depresion
+  episodios_psicoticos
+  crisis_ansiedad
+  crisis_panico
+  ideacion_suicida
+  intentos_suicidio
+  consumo_sustancias
+  recaidas
+}
+
+enum FlagValue {
+  si
+  no
+  desconocido
+}
+
+enum ParentKind {
+  padre
+  madre
+}
+
+enum TaskOwner {
+  psicologo
+  paciente
+}
+
+enum TaskStatus {
+  pendiente
+  hecha
+  cancelada
+}
+
+enum ReminderStatus {
+  pendiente
+  enviado
+  fallido
+  cancelado
+}
+
+enum ReminderChannel {
+  push
+  email
+}
+
+enum ParticipantStatus {
+  invitado
+  confirmado
+  cancelado
+  asistio
+  no_asistio
+}
+
+enum WorkshopStatus {
+  programado
+  realizado
+  cancelado
+}
+
+model Clinic {
+  id        String   @id @default(uuid())
+  name      String
+  timezone  String   @default("America/Mexico_City")
+  locale    String   @default("es-MX")
+  createdAt DateTime @default(now())
+
+  users        User[]
+  patients     Patient[]
+  appointments Appointment[]
+  sessions     ClinicalSession[]
+  tasks        Task[]
+  reminders    Reminder[]
+  workshops    Workshop[]
+  auditLogs    AuditLog[]
+  recurrences  Recurrence[]
+}
+
+model User {
+  id               String    @id @default(uuid())
+  clinicId         String
+  clinic           Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  fullName         String
+  email            String    @unique
+  passwordHash     String
+  role             Role      @default(psychologist)
+  phone            String?
+  totpSecret       String? // cifrado
+  totpEnabled      Boolean   @default(false)
+  isActive         Boolean   @default(true)
+  lastLoginAt      DateTime?
+  failedLoginCount Int       @default(0)
+  lockedUntil      DateTime?
+  idleLockMinutes  Int       @default(5)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  authSessions      AuthSession[]
+  appointments      Appointment[]
+  clinicalSessions  ClinicalSession[]
+  auditLogs         AuditLog[]
+  pushSubscriptions PushSubscription[]
+  reminderDefaults  ReminderDefaults?
+  reminders         Reminder[]
+}
+
+model AuthSession {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  ip        String?
+  userAgent String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  clinicId   String
+  clinic     Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action     String
+  entityType String
+  entityId   String?
+  patientId  String?
+  ip         String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([clinicId, createdAt])
+  @@index([patientId])
+}
+
+model Patient {
+  id                    String        @id @default(uuid())
+  clinicId              String
+  clinic                Clinic        @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  code                  String
+  fullName              String // cifrado
+  fullNameIdx           String // índice ciego
+  birthDate             DateTime?
+  ageManual             Int?
+  address               String? // cifrado
+  phone                 String? // cifrado
+  phoneIdx              String?
+  email                 String? // cifrado
+  occupation            String?
+  emergencyContactName  String? // cifrado
+  emergencyContactPhone String? // cifrado
+  status                PatientStatus @default(activo)
+  archivedAt            DateTime?
+  createdById           String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+  deletedAt             DateTime?
+
+  relationship   PatientRelationship?
+  psychHistory   PatientPsychHistory?
+  currentConsult PatientCurrentConsult?
+  children       PatientChild[]
+  parents        PatientParent[]
+  medications    PatientMedication[]
+  clinicalFlags  PatientClinicalFlag[]
+  appointments   Appointment[]
+  sessions       ClinicalSession[]
+  tasks          Task[]
+  documents      Document[]
+
+  @@unique([clinicId, code])
+  @@index([clinicId, fullNameIdx])
+  @@index([clinicId, status])
+}
+
+model PatientRelationship {
+  patientId         String  @id
+  patient           Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  hasPartner        Boolean @default(false)
+  partnerName       String? // cifrado
+  pastRelationships String? // cifrado
+  maritalStatus     String?
+  notes             String? // cifrado
+}
+
+model PatientChild {
+  patientId  String
+  patient    Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  id         String  @id @default(uuid())
+  name       String // cifrado
+  age        Int?
+  notes      String? // cifrado
+  orderIndex Int     @default(0)
+
+  @@index([patientId])
+}
+
+model PatientParent {
+  id        String     @id @default(uuid())
+  patientId String
+  patient   Patient    @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  kind      ParentKind
+  name      String? // cifrado
+  isAlive   Boolean    @default(true)
+  age       Int?
+  notes     String? // cifrado
+
+  @@unique([patientId, kind])
+}
+
+model PatientPsychHistory {
+  patientId              String   @id
+  patient                Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  hadPreviousTherapy     Boolean  @default(false)
+  previousTherapyDetails String? // cifrado
+  previousDiagnoses      String? // cifrado
+  griefNotes             String? // cifrado
+  hadPsychiatricCare     Boolean  @default(false)
+  psychiatricDetails     String? // cifrado
+  pastReasons            String? // cifrado
+  updatedAt              DateTime @updatedAt
+}
+
+model PatientMedication {
+  id           String  @id @default(uuid())
+  patientId    String
+  patient      Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  name         String // cifrado
+  dose         String?
+  frequency    String?
+  notes        String? // cifrado
+  isControlled Boolean @default(true)
+  active       Boolean @default(true)
+
+  @@index([patientId])
+}
+
+model PatientClinicalFlag {
+  id            String           @id @default(uuid())
+  patientId     String
+  patient       Patient          @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  flagType      ClinicalFlagType
+  value         FlagValue        @default(desconocido)
+  attemptsCount Int?
+  substanceType String?
+  frequency     String?
+  observations  String? // cifrado
+  updatedAt     DateTime         @updatedAt
+
+  @@unique([patientId, flagType])
+}
+
+model PatientCurrentConsult {
+  patientId           String   @id
+  patient             Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  reasons             String? // cifrado
+  initialGoals        String? // cifrado
+  initialObservations String? // cifrado
+  updatedAt           DateTime @updatedAt
+}
+
+model Recurrence {
+  id           String        @id @default(uuid())
+  clinicId     String
+  clinic       Clinic        @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  frequency    String        @default("weekly")
+  weekday      Int?
+  startDate    DateTime
+  endDate      DateTime
+  template     Json
+  createdAt    DateTime      @default(now())
+  appointments Appointment[]
+}
+
+model Appointment {
+  id              String            @id @default(uuid())
+  clinicId        String
+  clinic          Clinic            @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  professionalId  String
+  professional    User              @relation(fields: [professionalId], references: [id])
+  patientId       String?
+  patient         Patient?          @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  workshopId      String?
+  workshop        Workshop?         @relation(fields: [workshopId], references: [id], onDelete: SetNull)
+  type            AppointmentType   @default(consulta_individual)
+  title           String?
+  startsAt        DateTime
+  durationMin     Int               @default(60)
+  location        String?
+  modality        Modality          @default(presencial)
+  notes           String? // cifrado
+  status          AppointmentStatus @default(pendiente)
+  recurrenceId    String?
+  recurrence      Recurrence?       @relation(fields: [recurrenceId], references: [id], onDelete: SetNull)
+  recurrenceIndex Int?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  deletedAt       DateTime?
+
+  reminders       Reminder[]
+  sessions        ClinicalSession[] @relation("AppointmentSessions")
+  nextForSessions ClinicalSession[] @relation("NextAppointment")
+
+  @@index([clinicId, startsAt])
+  @@index([patientId, startsAt])
+}
+
+model ClinicalSession {
+  id                String       @id @default(uuid())
+  clinicId          String
+  clinic            Clinic       @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  patientId         String
+  patient           Patient      @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  appointmentId     String?
+  appointment       Appointment? @relation("AppointmentSessions", fields: [appointmentId], references: [id], onDelete: SetNull)
+  professionalId    String
+  professional      User         @relation(fields: [professionalId], references: [id])
+  sessionNumber     Int
+  date              DateTime
+  topic             String // cifrado
+  whatWasWorked     String? // cifrado
+  intervention      String? // cifrado
+  patientResponse   String? // cifrado
+  homework          String? // cifrado
+  whereItStopped    String? // cifrado
+  pendingNext       String? // cifrado
+  observations      String? // cifrado
+  nextAppointmentId String?
+  nextAppointment   Appointment? @relation("NextAppointment", fields: [nextAppointmentId], references: [id], onDelete: SetNull)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  deletedAt         DateTime?
+
+  tasks Task[]
+
+  @@unique([patientId, sessionNumber])
+  @@index([clinicId, date])
+}
+
+model Task {
+  id          String           @id @default(uuid())
+  clinicId    String
+  clinic      Clinic           @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  patientId   String?
+  patient     Patient?         @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  sessionId   String?
+  session     ClinicalSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  title       String // cifrado
+  owner       TaskOwner        @default(psicologo)
+  dueDate     DateTime?
+  status      TaskStatus       @default(pendiente)
+  createdAt   DateTime         @default(now())
+  completedAt DateTime?
+
+  @@index([clinicId, status])
+}
+
+model Reminder {
+  id            String          @id @default(uuid())
+  clinicId      String
+  clinic        Clinic          @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  appointmentId String?
+  appointment   Appointment?    @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  workshopId    String?
+  workshop      Workshop?       @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+  userId        String?
+  user          User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  customTitle   String?
+  offsetMinutes Int
+  fireAt        DateTime
+  enabled       Boolean         @default(true)
+  channel       ReminderChannel @default(push)
+  status        ReminderStatus  @default(pendiente)
+  sentAt        DateTime?
+  createdAt     DateTime        @default(now())
+
+  @@index([status, fireAt])
+  @@index([clinicId, fireAt])
+}
+
+model ReminderDefaults {
+  userId          String @id
+  user            User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  offsets         Int[]  @default([10080, 1440, 120, 30])
+  quietHoursStart Int?
+  quietHoursEnd   Int?
+}
+
+model PushSubscription {
+  id         String    @id @default(uuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint   String    @unique
+  p256dh     String
+  auth       String
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+}
+
+model Workshop {
+  id          String         @id @default(uuid())
+  clinicId    String
+  clinic      Clinic         @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  startsAt    DateTime
+  durationMin Int            @default(120)
+  location    String?
+  modality    Modality       @default(presencial)
+  capacity    Int?
+  price       Decimal?       @db.Decimal(10, 2)
+  currency    String         @default("MXN")
+  notes       String?
+  status      WorkshopStatus @default(programado)
+  createdAt   DateTime       @default(now())
+
+  participants WorkshopParticipant[]
+  appointments Appointment[]
+  reminders    Reminder[]
+  documents    Document[]
+
+  @@index([clinicId, startsAt])
+}
+
+model WorkshopParticipant {
+  id         String            @id @default(uuid())
+  workshopId String
+  workshop   Workshop          @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+  patientId  String?
+  name       String // cifrado
+  phone      String? // cifrado
+  email      String? // cifrado
+  status     ParticipantStatus @default(invitado)
+  paidAmount Decimal?          @db.Decimal(10, 2)
+  paidAt     DateTime?
+
+  @@index([workshopId])
+}
+
+model Document {
+  id         String    @id @default(uuid())
+  clinicId   String
+  patientId  String?
+  patient    Patient?  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  workshopId String?
+  workshop   Workshop? @relation(fields: [workshopId], references: [id], onDelete: SetNull)
+  category   String    @default("otro")
+  fileName   String // cifrado
+  mimeType   String
+  sizeBytes  Int
+  storageKey String
+  checksum   String?
+  uploadedBy String?
+  createdAt  DateTime  @default(now())
+  deletedAt  DateTime?
+
+  @@index([patientId])
+}

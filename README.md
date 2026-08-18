@@ -1,36 +1,57 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# PsicoAgenda
 
-## Getting Started
+Aplicación web (PWA) Mobile First para que profesionales de la atención psicológica administren
+en un solo lugar sus pacientes, expedientes, historial de sesiones, agenda, próximas consultas,
+pendientes y recordatorios.
 
-First, run the development server:
+## Stack
+
+- Next.js 15 (App Router, Server Actions) + React 19 + TypeScript
+- Tailwind CSS
+- PostgreSQL + Prisma
+- Argon2id para contraseñas, AES-256-GCM para datos sensibles, Web Push para recordatorios
+
+## Puesta en marcha
 
 ```bash
+npm install
+cp .env.example .env          # completa las variables
+npx prisma migrate dev        # crea el esquema
+npm run db:seed               # datos de demostración ficticios
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Genera las claves de cifrado con `openssl rand -base64 32` (una para `APP_ENCRYPTION_KEY` y otra
+para `APP_BLIND_INDEX_KEY`) y las de notificaciones con `npx web-push generate-vapid-keys`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Comandos
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Comando | Descripción |
+| --- | --- |
+| `npm run dev` | Servidor de desarrollo |
+| `npm run build` / `npm start` | Compilar y servir en producción |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | TypeScript |
+| `npm test` | Pruebas (Vitest) |
+| `npm run db:seed` | Datos de demostración |
 
-## Learn More
+## Seguridad y privacidad
 
-To learn more about Next.js, take a look at the following resources:
+- Los datos personales y clínicos se cifran en la aplicación antes de guardarse; las búsquedas
+  exactas usan índices ciegos HMAC.
+- Sesiones opacas con cookie `httpOnly`, expiración de 12 horas y bloqueo automático por
+  inactividad.
+- Permisos por rol: el personal administrativo nunca ve contenido clínico.
+- Cada lectura y modificación de un expediente queda registrada en la bitácora de auditoría.
+- Las notificaciones son genéricas: nunca incluyen el nombre del paciente ni información clínica.
+- Aislamiento multi-consultorio: todas las consultas filtran por `clinicId`.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Recordatorios programados
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+El envío se dispara con un cron que llama al worker:
 
-## Deploy on Vercel
+```bash
+curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://tu-dominio/api/cron/reminders
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+El worker es idempotente: solo envía recordatorios vencidos y los marca como enviados.
